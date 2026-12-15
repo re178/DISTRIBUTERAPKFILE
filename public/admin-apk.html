@@ -13,14 +13,18 @@
   header .who { font-size: 13px; opacity: 0.9; }
   header button { background: transparent; border: 1px solid rgba(255,255,255,.5); color: #fff; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-size: 13px; }
   header button:hover { background: rgba(255,255,255,.15); }
-  main { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+  main { max-width: 1200px; margin: 24px auto; padding: 0 16px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
   h2 { margin: 0 0 12px; font-size: 16px; color: var(--blue); }
+  h3 { margin: 0 0 12px; font-size: 15px; color: var(--blue); }
   label { display: block; font-size: 13px; color: #333; margin: 8px 0 4px; }
   input, select, button { font-size: 14px; padding: 8px; border-radius: 5px; border: 1px solid var(--border); }
-  input[type=text], input[type=email], select { width: 100%; }
+  input[type=text], input[type=email], input[type=datetime-local], select { width: 100%; }
   button { background: var(--blue); color: #fff; border: none; cursor: pointer; padding: 10px 16px; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.small { padding: 5px 10px; font-size: 12px; }
+  button.danger { background: var(--red); }
+  button.secondary { background: #888; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
   th { background: #eef2f9; }
@@ -43,6 +47,16 @@
   #loginGate button { width: 100%; margin-top: 12px; }
 
   #appArea { display: none; }
+
+  /* Modal */
+  .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.5);
+                    z-index: 100; align-items: center; justify-content: center; padding: 20px; }
+  .modal-backdrop.show { display: flex; }
+  .modal { background: #fff; border-radius: 10px; max-width: 520px; width: 100%;
+           max-height: 88vh; overflow: auto; padding: 22px; box-shadow: 0 6px 30px rgba(0,0,0,.25); }
+  .modal.wide { max-width: 720px; }
+  .modal h3 { margin-top: 0; }
+  .modal-actions { display: flex; gap: 10px; margin-top: 18px; justify-content: flex-end; }
 </style>
 </head>
 <body>
@@ -89,7 +103,7 @@
     <div class="card">
       <h2>Releases</h2>
       <table>
-        <thead><tr><th>Version</th><th>SHA-256</th><th>Size</th><th>Uploaded</th><th>Active</th><th></th></tr></thead>
+        <thead><tr><th>Version</th><th>SHA-256</th><th>Size</th><th>Uploaded</th><th>Active</th><th>Actions</th></tr></thead>
         <tbody id="releasesBody"></tbody>
       </table>
     </div>
@@ -114,15 +128,45 @@
     <div class="card">
       <h2>Entitlements</h2>
       <table>
-        <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th>Activated</th><th></th></tr></thead>
+        <thead><tr>
+          <th>Email</th><th>Status</th><th>Issued</th><th>Expires</th>
+          <th>Downloaded</th><th>Activated</th><th>Actions</th>
+        </tr></thead>
         <tbody id="entBody"></tbody>
       </table>
     </div>
   </main>
 </div>
 
+<!-- Edit entitlement modal -->
+<div id="editModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>Edit Entitlement</h3>
+    <label>Recipient email</label>
+    <input type="email" id="editEmail">
+    <label>Expires at</label>
+    <input type="datetime-local" id="editExpires">
+    <div class="modal-actions">
+      <button id="editCancel" class="secondary" type="button">Cancel</button>
+      <button id="editSave" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Events modal -->
+<div id="eventsModal" class="modal-backdrop">
+  <div class="modal wide">
+    <h3>Events</h3>
+    <div id="eventsBody" class="muted">Loading…</div>
+    <div class="modal-actions">
+      <button id="eventsClose" class="secondary" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
+let editEntId = null;
 
 function showLogin() {
   $('loginGate').style.display = 'flex';
@@ -174,7 +218,10 @@ async function refreshReleases() {
         <td>${(r.size/1024).toFixed(1)} KB</td>
         <td>${fmtDate(r.uploadedAt)}</td>
         <td>${r.isActive ? '✅' : '—'}</td>
-        <td>${r.isActive ? `<button onclick="disableRelease('${r.id}')">Disable</button>` : ''}</td>
+        <td>
+          ${r.isActive ? `<button class="small" onclick="disableRelease('${r.id}')">Disable</button>` : ''}
+          <button class="small danger" onclick="deleteRelease('${r.id}')">Delete</button>
+        </td>
       </tr>
     `).join('');
     $('releaseSelect').innerHTML = releases.filter(r => r.isActive)
@@ -196,7 +243,12 @@ async function refreshEntitlements() {
         <td>${fmtDate(e.expiresAt)}</td>
         <td>${fmtDate(e.downloadedAt)}</td>
         <td>${e.activatedAt ? '✅ ' + fmtDate(e.activatedAt) : '—'}</td>
-        <td>${e.status === 'PENDING' ? `<button onclick="revoke('${e.id}')">Revoke</button>` : ''}</td>
+        <td>
+          <button class="small" onclick="openEdit('${e.id}')">Edit</button>
+          <button class="small" onclick="viewEvents('${e.id}')">Events</button>
+          ${e.status === 'PENDING' ? `<button class="small" onclick="revoke('${e.id}')">Revoke</button>` : ''}
+          <button class="small danger" onclick="deleteEntitlement('${e.id}')">Delete</button>
+        </td>
       </tr>
     `).join('');
   } catch (err) {
@@ -204,11 +256,22 @@ async function refreshEntitlements() {
   }
 }
 
+// ─── Actions ───
+
 window.disableRelease = async (id) => {
   if (!confirm('Disable this release? No new emails can be sent for it.')) return;
   try {
     await api(`/releases/${id}/disable`, { method: 'PATCH' });
     msg('Release disabled');
+    refreshReleases();
+  } catch (err) { msg(err.message, false); }
+};
+
+window.deleteRelease = async (id) => {
+  if (!confirm('Delete this release permanently? Its entitlements will remain but the APK file will be gone.')) return;
+  try {
+    await api(`/releases/${id}`, { method: 'DELETE' });
+    msg('Release deleted');
     refreshReleases();
   } catch (err) { msg(err.message, false); }
 };
@@ -222,6 +285,88 @@ window.revoke = async (id) => {
   } catch (err) { msg(err.message, false); }
 };
 
+window.deleteEntitlement = async (id) => {
+  if (!confirm('Delete this entitlement permanently?')) return;
+  try {
+    await api(`/entitlements/${id}`, { method: 'DELETE' });
+    msg('Entitlement deleted');
+    refreshEntitlements();
+  } catch (err) { msg(err.message, false); }
+};
+
+// ─── Edit modal ───
+window.openEdit = async (id) => {
+  try {
+    const e = await api(`/entitlements/${id}`);
+    editEntId = id;
+    $('editEmail').value = e.recipientEmail || '';
+    if (e.expiresAt) {
+      const d = new Date(e.expiresAt);
+      const pad = (n) => String(n).padStart(2, '0');
+      $('editExpires').value =
+        `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    $('editModal').classList.add('show');
+  } catch (err) { msg(err.message, false); }
+};
+
+$('editCancel').onclick = () => {
+  $('editModal').classList.remove('show');
+  editEntId = null;
+};
+
+$('editSave').onclick = async () => {
+  if (!editEntId) return;
+  const body = {};
+  const email = $('editEmail').value.trim();
+  const expires = $('editExpires').value;
+  if (email) body.recipientEmail = email;
+  if (expires) body.expiresAt = new Date(expires).toISOString();
+  try {
+    await api(`/entitlements/${editEntId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    $('editModal').classList.remove('show');
+    editEntId = null;
+    msg('Entitlement updated');
+    refreshEntitlements();
+  } catch (err) { msg(err.message, false); }
+};
+
+// ─── Events modal ───
+window.viewEvents = async (id) => {
+  $('eventsBody').textContent = 'Loading…';
+  $('eventsModal').classList.add('show');
+  try {
+    const events = await api(`/entitlements/${id}/events`);
+    if (!events.length) {
+      $('eventsBody').textContent = 'No events recorded.';
+      return;
+    }
+    const rows = events.map(ev => `
+      <tr>
+        <td>${fmtDate(ev.timestamp)}</td>
+        <td>${ev.eventType}</td>
+        <td>${ev.reason || '—'}</td>
+        <td>${ev.ip || '—'}</td>
+        <td>${ev.bytesSent ? (ev.bytesSent/1024).toFixed(1) + ' KB' : '—'}</td>
+      </tr>
+    `).join('');
+    $('eventsBody').innerHTML = `
+      <table>
+        <thead><tr><th>Time</th><th>Event</th><th>Reason</th><th>IP</th><th>Bytes</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+  } catch (err) {
+    $('eventsBody').textContent = 'Failed: ' + err.message;
+  }
+};
+
+$('eventsClose').onclick = () => $('eventsModal').classList.remove('show');
+
+// ─── Login ───
 $('loginForm').onsubmit = async (e) => {
   e.preventDefault();
   $('loginMsg').textContent = 'Signing in…';
@@ -236,8 +381,8 @@ $('loginForm').onsubmit = async (e) => {
       }),
     });
     if (!res.ok) {
-      const t = await res.text();
-      $('loginMsg').textContent = t || 'Login failed';
+      const body = await res.json().catch(() => ({}));
+      $('loginMsg').textContent = body.error || 'Login failed';
       return;
     }
     const data = await res.json();
