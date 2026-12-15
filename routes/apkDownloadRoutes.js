@@ -5,13 +5,19 @@ const { DownloadEvent } = require('../models/apkModels');
 
 const router = express.Router();
 
-// Rate limit — protect from scraping/abuse
 const downloadLimiter = rateLimit({
   windowMs: 60_000,
-  max: 20,                  // 20 attempts per minute per IP
+  max: 20,
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: false,
+});
+
+const activationLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 // One-time download endpoint — the URL in the email
@@ -24,7 +30,6 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
     const claim = await svc.claimForDownload(token);
 
     if (!claim.ok) {
-      // Log the rejection for the admin to see
       await DownloadEvent.create({
         entitlementId: claim.entitlement?._id,
         releaseId: claim.entitlement?.releaseId,
@@ -32,7 +37,6 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
         reason: claim.reason,
         ip, userAgent: ua,
       });
-
       return sendPlainError(res, claim.reason);
     }
 
@@ -55,6 +59,33 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
   } catch (err) {
     console.error('download error', err);
     if (!res.headersSent) res.status(500).send('Server error');
+  }
+});
+
+// Activation endpoint — the app calls this on first launch
+router.post('/activate', activationLimiter, async (req, res) => {
+  const { code, deviceFingerprint } = req.body || {};
+  if (!code || typeof code !== 'string') {
+    return res.status(400).json({ ok: false, error: 'activation code required' });
+  }
+  if (!deviceFingerprint || typeof deviceFingerprint !== 'string') {
+    return res.status(400).json({ ok: false, error: 'device fingerprint required' });
+  }
+
+  try {
+    const result = await svc.claimActivation(code, deviceFingerprint);
+    if (!result.ok) {
+      const map = {
+        not_found:     { status: 404, msg: 'Invalid activation code.' },
+        already_bound: { status: 409, msg: 'This activation code has already been used on another device.' },
+      };
+      const m = map[result.reason] || { status: 400, msg: 'Activation failed.' };
+      return res.status(m.status).json({ ok: false, error: m.msg });
+    }
+    res.json({ ok: true, alreadyBound: !!result.alreadyBound });
+  } catch (err) {
+    console.error('activate error', err);
+    res.status(500).json({ ok: false, error: 'Server error' });
   }
 });
 
