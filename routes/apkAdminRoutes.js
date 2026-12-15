@@ -3,18 +3,16 @@ const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const svc = require('../services/apkDistributionService');
 const { ApkRelease, DownloadEntitlement, AuditLog } = require('../models/apkModels');
-const { requireAdmin } = require('../middleware/adminAuth');  // ← your existing admin check
+const { requireAdmin } = require('../middleware/apkAdminAuth');
 
 const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },  // 50 MB
+  limits: { fileSize: 50 * 1024 * 1024 },
 });
 
-// Light rate limit per admin (protect against runaway scripts)
 const adminLimiter = rateLimit({ windowMs: 60_000, max: 60 });
 router.use(adminLimiter);
-
 router.use(requireAdmin);
 
 // --- upload release ---
@@ -88,6 +86,8 @@ router.get('/entitlements', async (req, res) => {
     id: e._id, recipientEmail: e.recipientEmail, releaseId: e.releaseId,
     status: e.status, createdAt: e.createdAt, expiresAt: e.expiresAt,
     downloadedAt: e.downloadedAt, downloadCount: e.downloadCount,
+    deviceFingerprint: e.deviceFingerprint || null,
+    activatedAt: e.activatedAt || null,
   })));
 });
 
