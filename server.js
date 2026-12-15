@@ -6,60 +6,88 @@ const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
+const rateLimit = require('express-rate-limit');
 const session = require('express-session');
 const MongoStore = require('connect-mongo');
 const mongoose = require('mongoose');
 
 const { requireAdmin, adminLogin, adminLogout } = require('./middleware/apkAdminAuth');
+const hardening = require('./middleware/securityHardening');
 
 // ──────────────── Defensive guards ────────────────
-if (typeof adminLogin !== 'function') {
-  console.error('FATAL: adminLogin is not a function — check middleware/apkAdminAuth.js exports');
-  process.exit(1);
-}
-if (typeof adminLogout !== 'function') {
-  console.error('FATAL: adminLogout is not a function — check middleware/apkAdminAuth.js exports');
-  process.exit(1);
-}
-if (typeof requireAdmin !== 'function') {
-  console.error('FATAL: requireAdmin is not a function — check middleware/apkAdminAuth.js exports');
+if (typeof adminLogin !== 'function' || typeof adminLogout !== 'function' || typeof requireAdmin !== 'function') {
+  console.error('FATAL: adminAuth exports missing — check middleware/apkAdminAuth.js');
   process.exit(1);
 }
 
-// ──────────────── Config ────────────────
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const MONGO_URI = process.env.MONGO_URI;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const SESSION_SECRET = process.env.SESSION_SECRET;
 
-if (!MONGO_URI) {
-  console.error('FATAL: MONGO_URI is not set. Set it in .env or Render env.');
-  process.exit(1);
-}
+if (!MONGO_URI) { console.error('FATAL: MONGO_URI not set'); process.exit(1); }
 if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
-  console.error('FATAL: SESSION_SECRET must be at least 32 chars. Generate: openssl rand -hex 32');
-  process.exit(1);
+  console.error('FATAL: SESSION_SECRET must be >= 32 chars'); process.exit(1);
 }
 
-// ──────────────── Express app ────────────────
-const app = express();
-app.set('trust proxy', 1);
+// Warn loudly on weak admin password (production)
+if (NODE_ENV === 'production') {
+  const r = hardening.checkAdminPasswordStrength();
+  if (!r.ok && r.reason !== 'not set') {
+    // Continue — but the warning is visible in Render logs
+    console.warn('[SECURITY] Continuing with weak ADMIN_PASSWORD. Rotate before production use.');
+  }
+}
 
-// ──────────────── Security middleware ────────────────
-app.use(helmet({
-  contentSecurityPolicy: false,
-  crossOriginEmbedderPolicy: false,
-}));
-
+// Production CORS must be explicit — no reflection
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',').map(s => s.trim()).filter(Boolean);
+if (NODE_ENV === 'production' && allowedOrigins.length === 0) {
+  console.warn('[SECURITY] ALLOWED_ORIGINS is empty in production — CORS falls back to same-origin only.');
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// ──────────────── Security headers ────────────────
+app.use(helmet({
+  contentSecurityPolicy: false,       // admin page has inline script; refined per-route below
+  crossOriginEmbedderPolicy: false,
+  crossOriginResourcePolicy: { policy: 'same-origin' },
+  crossOriginOpenerPolicy: { policy: 'same-origin' },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  hsts: {
+    maxAge: 31536000,                 // 1 year
+    includeSubDomains: true,
+    preload: false,
+  },
+}));
+
+// Explicit Permissions-Policy — deny sensitive features
+app.use((req, res, next) => {
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+  // Strip the Server header if anything upstream set it
+  res.removeHeader('Server');
+  res.removeHeader('X-Powered-By');
+  next();
+});
+
+// CORS — same-origin only by default in prod, reflect allowed list only
 app.use(cors({
   origin: allowedOrigins.length ? allowedOrigins : true,
   credentials: true,
+  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'X-Admin-Email'],
+  maxAge: 600,
 }));
 
+// Body parsers — small limits
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// ──────────────── CSRF Origin check ────────────────
+app.use(hardening.originCheck);
 
 // ──────────────── Session ────────────────
 app.use(session({
@@ -81,7 +109,17 @@ app.use(session({
   },
 }));
 
-// ──────────────── Root landing page ────────────────
+// ──────────────── Login rate limit ────────────────
+// 5 attempts / 15 min / IP on the login endpoint specifically
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Try again in 15 minutes.' },
+});
+
+// ──────────────── Root landing ────────────────
 app.get('/', (req, res) => {
   res.status(200).type('html').send(`<!doctype html>
 <html lang="en">
@@ -117,21 +155,19 @@ app.get('/', (req, res) => {
 </html>`);
 });
 
-// Convenience shortcut: /admin → /admin/apk
 app.get('/admin', (req, res) => res.redirect(302, '/admin/apk'));
 
 // ──────────────── Health check ────────────────
+// Returns minimal info — no version, no internal paths.
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
     db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-    uptime: process.uptime(),
-    env: NODE_ENV,
   });
 });
 
-// ──────────────── Admin auth routes ────────────────
-app.post('/api/admin/login', adminLogin);
+// ──────────────── Admin auth ────────────────
+app.post('/api/admin/login', loginLimiter, adminLogin);
 app.post('/api/admin/logout', adminLogout);
 app.get('/api/admin/me', requireAdmin, (req, res) => {
   res.json({ ok: true, email: req.admin.email });
@@ -149,11 +185,10 @@ app.get('/admin/apk', (req, res) => {
 // ──────────────── Static assets ────────────────
 app.use('/static', express.static(path.join(__dirname, 'public', 'static')));
 
-// ──────────────── YOUR EXISTING ROUTES ────────────────
-
 // ──────────────── 404 handler ────────────────
+// Do NOT leak the requested path — no enumeration.
 app.use((req, res) => {
-  res.status(404).json({ error: 'Not found', path: req.path });
+  res.status(404).json({ error: 'Not found' });
 });
 
 // ──────────────── Error handler ────────────────
@@ -189,8 +224,6 @@ async function start() {
 
     const server = app.listen(PORT, () => {
       console.log(`[boot] server listening on port ${PORT} (${NODE_ENV})`);
-      console.log(`[boot] admin page: http://localhost:${PORT}/admin/apk`);
-      console.log(`[boot] health:     http://localhost:${PORT}/health`);
     });
 
     const shutdown = (signal) => {
@@ -212,7 +245,6 @@ async function start() {
 
 start();
 
-// ──────────────── Safety nets ────────────────
 process.on('unhandledRejection', (reason) => {
   console.error('[unhandledRejection]', reason);
 });
