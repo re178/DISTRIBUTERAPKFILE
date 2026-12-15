@@ -1,6 +1,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const svc = require('../services/apkDistributionService');
+const alerts = require('../services/alertService');
 const { DownloadEvent } = require('../models/apkModels');
 
 const router = express.Router();
@@ -20,7 +21,31 @@ const activationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// One-time download endpoint — the URL in the email
+// Per-IP tracking of invalid activation attempts (rolling 60s window)
+const invalidCodeTracking = new Map();
+const INVALID_WINDOW_MS = 60_000;
+const INVALID_THRESHOLD = 5;
+
+function bumpInvalidCode(ip) {
+  const now = Date.now();
+  let rec = invalidCodeTracking.get(ip);
+  if (!rec || now - rec.firstAt > INVALID_WINDOW_MS) {
+    rec = { count: 0, firstAt: now };
+    invalidCodeTracking.set(ip, rec);
+  }
+  rec.count += 1;
+  return rec.count;
+}
+
+// Periodic cleanup of the tracking map (every 5 min)
+setInterval(() => {
+  const cutoff = Date.now() - INVALID_WINDOW_MS;
+  for (const [ip, rec] of invalidCodeTracking.entries()) {
+    if (rec.firstAt < cutoff) invalidCodeTracking.delete(ip);
+  }
+}, 5 * 60_000).unref();
+
+// ─── one-time download endpoint ───
 router.get('/download/:token', downloadLimiter, async (req, res) => {
   const { token } = req.params;
   const ip = req.ip;
@@ -37,6 +62,16 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
         reason: claim.reason,
         ip, userAgent: ua,
       });
+
+      // Alert admin on link re-use / expiry — implies the link may be leaked
+      if (claim.reason === 'already_used' || claim.reason === 'expired') {
+        alerts.alertDownloadRejected({
+          ip,
+          reason: claim.reason,
+          email: claim.entitlement?.recipientEmail || null,
+        }).catch(() => {});
+      }
+
       return sendPlainError(res, claim.reason);
     }
 
@@ -62,7 +97,7 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
   }
 });
 
-// Activation endpoint — the app calls this on first launch
+// ─── activation endpoint ───
 router.post('/activate', activationLimiter, async (req, res) => {
   const { code, deviceFingerprint } = req.body || {};
   if (!code || typeof code !== 'string') {
@@ -74,7 +109,24 @@ router.post('/activate', activationLimiter, async (req, res) => {
 
   try {
     const result = await svc.claimActivation(code, deviceFingerprint);
+
     if (!result.ok) {
+      // ── Alert cases ──
+      if (result.reason === 'already_bound') {
+        // Somebody's trying to activate a code that's already bound → APK/code was shared
+        alerts.alertActivationMismatch({
+          email: result.entitlement?.recipientEmail || null,
+          ip: req.ip,
+          codePrefix: String(code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4),
+        }).catch(() => {});
+      } else if (result.reason === 'not_found') {
+        // Possible invalid-code flood
+        const count = bumpInvalidCode(req.ip);
+        if (count >= INVALID_THRESHOLD) {
+          alerts.alertInvalidCodeFlood({ ip: req.ip, count }).catch(() => {});
+        }
+      }
+
       const map = {
         not_found:     { status: 404, msg: 'Invalid activation code.' },
         already_bound: { status: 409, msg: 'This activation code has already been used on another device.' },
@@ -82,10 +134,11 @@ router.post('/activate', activationLimiter, async (req, res) => {
       const m = map[result.reason] || { status: 400, msg: 'Activation failed.' };
       return res.status(m.status).json({ ok: false, error: m.msg });
     }
-    res.json({ ok: true, alreadyBound: !!result.alreadyBound });
+
+    return res.json({ ok: true, alreadyBound: !!result.alreadyBound });
   } catch (err) {
     console.error('activate error', err);
-    res.status(500).json({ ok: false, error: 'Server error' });
+    return res.status(500).json({ ok: false, error: 'Server error' });
   }
 });
 
