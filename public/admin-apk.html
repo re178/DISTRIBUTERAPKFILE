@@ -37,7 +37,6 @@
   #msg.ok { background: #e5f5e5; color: var(--green); display: block; }
   #msg.err { background: #fde5e5; color: var(--red); display: block; }
 
-  /* Login gate */
   #loginGate { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
   #loginGate .card { max-width: 380px; width: 100%; }
   #loginGate h2 { text-align: center; margin-bottom: 18px; }
@@ -48,7 +47,6 @@
 </head>
 <body>
 
-<!-- ─── Login gate (shown if not authenticated) ─── -->
 <div id="loginGate">
   <div class="card">
     <h2>Distributor Software — Admin Login</h2>
@@ -63,7 +61,6 @@
   </div>
 </div>
 
-<!-- ─── Main admin panel (shown if authenticated) ─── -->
 <div id="appArea">
   <header>
     <h1>Distributor Software — APK Distribution</h1>
@@ -117,7 +114,7 @@
     <div class="card">
       <h2>Entitlements</h2>
       <table>
-        <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th></th></tr></thead>
+        <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th>Activated</th><th></th></tr></thead>
         <tbody id="entBody"></tbody>
       </table>
     </div>
@@ -198,6 +195,7 @@ async function refreshEntitlements() {
         <td>${fmtDate(e.createdAt)}</td>
         <td>${fmtDate(e.expiresAt)}</td>
         <td>${fmtDate(e.downloadedAt)}</td>
+        <td>${e.activatedAt ? '✅ ' + fmtDate(e.activatedAt) : '—'}</td>
         <td>${e.status === 'PENDING' ? `<button onclick="revoke('${e.id}')">Revoke</button>` : ''}</td>
       </tr>
     `).join('');
@@ -224,7 +222,6 @@ window.revoke = async (id) => {
   } catch (err) { msg(err.message, false); }
 };
 
-// ─── Login form ───
 $('loginForm').onsubmit = async (e) => {
   e.preventDefault();
   $('loginMsg').textContent = 'Signing in…';
@@ -251,14 +248,12 @@ $('loginForm').onsubmit = async (e) => {
   }
 };
 
-// ─── Logout ───
 $('logoutBtn').onclick = async () => {
   await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' });
   if (window._entTimer) clearInterval(window._entTimer);
   showLogin();
 };
 
-// ─── Upload form ───
 $('uploadForm').onsubmit = async (e) => {
   e.preventDefault();
   const file = $('apkFile').files[0];
@@ -275,7 +270,6 @@ $('uploadForm').onsubmit = async (e) => {
   } catch (err) { msg(err.message, false); }
 };
 
-// ─── Send form ───
 $('sendForm').onsubmit = async (e) => {
   e.preventDefault();
   const body = JSON.stringify({
@@ -294,7 +288,6 @@ $('sendForm').onsubmit = async (e) => {
   } catch (err) { msg(err.message, false); }
 };
 
-// ─── Boot: check if already logged in ───
 (async () => {
   try {
     const res = await fetch('/api/admin/me', { credentials: 'include' });
