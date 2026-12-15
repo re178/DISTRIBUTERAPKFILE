@@ -61,9 +61,10 @@ router.get('/download/:token', downloadLimiter, async (req, res) => {
 function sendPlainError(res, reason) {
   const map = {
     not_found:    { code: 404, msg: 'This download link is not valid.' },
-    already_used: { code: 410, msg: 'This download link has already been used. Contact JOOUST CfEL.' },
-    expired:      { code: 410, msg: 'This download link has expired. Contact JOOUST CfEL.' },
+    already_used: { code: 410, msg: 'This download link has already been used. Contact the distributor.' },
+    expired:      { code: 410, msg: 'This download link has expired. Contact the distributor.' },
     in_progress:  { code: 409, msg: 'A download is already in progress.' },
+    stream_failed:{ code: 500, msg: 'Download failed. Please try again or contact the distributor.' },
   };
   const { code, msg } = map[reason] || { code: 400, msg: 'Download unavailable.' };
   res.status(code).set('Content-Type', 'text/plain; charset=utf-8').send(msg);
