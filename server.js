@@ -1,6 +1,4 @@
-// server.js — JOOUST CfEL APK Distribution Server
-// Full working server — includes APK routes. If you have existing routes for
-// the RTS web app, add them below under "YOUR EXISTING ROUTES" section.
+
 
 'use strict';
 
@@ -14,7 +12,7 @@ const session = require('express-session');
 const MongoStore = require('connect-mongo');
 const mongoose = require('mongoose');
 
-const { requireAdmin, adminLogin, adminLogout } = require('./middleware/adminAuth');
+const { requireAdmin, adminLogin, adminLogout } = require('./middleware/apkAdminAuth');
 
 // ──────────────── Config ────────────────
 const PORT = parseInt(process.env.PORT || '3000', 10);
