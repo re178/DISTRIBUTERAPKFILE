@@ -1,8 +1,9 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const svc = require('../services/apkDistributionService');
-const { ApkRelease, DownloadEntitlement, AuditLog } = require('../models/apkModels');
+const { ApkRelease, DownloadEntitlement, DownloadEvent, AuditLog } = require('../models/apkModels');
 const { requireAdmin } = require('../middleware/apkAdminAuth');
 
 const router = express.Router();
@@ -44,13 +45,35 @@ router.get('/releases', async (_req, res) => {
   })));
 });
 
-// --- disable release ---
+// --- disable release (soft) ---
 router.patch('/releases/:id/disable', async (req, res) => {
   const r = await ApkRelease.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
   if (!r) return res.status(404).json({ error: 'not found' });
   await AuditLog.create({
     actorEmail: req.admin.email, action: 'release.disable',
+    targetType: 'ApkRelease', targetId: r._id, ip: req.ip,
+  });
+  res.json({ ok: true });
+});
+
+// --- delete release (hard) — also removes GridFS file ---
+router.delete('/releases/:id', async (req, res) => {
+  const r = await ApkRelease.findByIdAndDelete(req.params.id);
+  if (!r) return res.status(404).json({ error: 'not found' });
+
+  // Remove the file from GridFS
+  try {
+    const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'apk_files' });
+    await bucket.delete(r.gridFsId);
+  } catch (err) {
+    console.error('[release.delete] GridFS delete failed:', err.message);
+    // Continue — the DB row is gone; orphan GridFS file is harmless
+  }
+
+  await AuditLog.create({
+    actorEmail: req.admin.email, action: 'release.delete',
     targetType: 'ApkRelease', targetId: r._id,
+    metadata: { version: r.version, sha256: r.sha256 }, ip: req.ip,
   });
   res.json({ ok: true });
 });
@@ -91,16 +114,84 @@ router.get('/entitlements', async (req, res) => {
   })));
 });
 
-// --- revoke entitlement ---
+// --- get single entitlement (for edit dialog) ---
+router.get('/entitlements/:id', async (req, res) => {
+  const e = await DownloadEntitlement.findById(req.params.id).lean();
+  if (!e) return res.status(404).json({ error: 'not found' });
+  res.json({
+    id: e._id, recipientEmail: e.recipientEmail, releaseId: e.releaseId,
+    status: e.status, createdAt: e.createdAt, expiresAt: e.expiresAt,
+    downloadedAt: e.downloadedAt, downloadedCount: e.downloadCount,
+    deviceFingerprint: e.deviceFingerprint || null,
+    activatedAt: e.activatedAt || null,
+  });
+});
+
+// --- edit entitlement (email and/or expiry) ---
+router.patch('/entitlements/:id', async (req, res) => {
+  const { recipientEmail, expiresAt } = req.body || {};
+  const update = {};
+
+  if (recipientEmail !== undefined) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+      return res.status(400).json({ error: 'invalid email' });
+    }
+    update.recipientEmail = recipientEmail.toLowerCase();
+  }
+  if (expiresAt !== undefined) {
+    const d = new Date(expiresAt);
+    if (isNaN(d.getTime())) return res.status(400).json({ error: 'invalid expiresAt' });
+    update.expiresAt = d;
+  }
+  if (!Object.keys(update).length) return res.status(400).json({ error: 'nothing to update' });
+
+  const e = await DownloadEntitlement.findByIdAndUpdate(
+    req.params.id, { $set: update }, { new: true }
+  );
+  if (!e) return res.status(404).json({ error: 'not found' });
+
+  await AuditLog.create({
+    actorEmail: req.admin.email, action: 'entitlement.edit',
+    targetType: 'DownloadEntitlement', targetId: e._id,
+    metadata: update, ip: req.ip,
+  });
+  res.json({ ok: true });
+});
+
+// --- revoke entitlement (soft) ---
 router.post('/entitlements/:id/revoke', async (req, res) => {
   const e = await DownloadEntitlement.findByIdAndUpdate(req.params.id,
     { $set: { status: 'EXPIRED' } }, { new: true });
   if (!e) return res.status(404).json({ error: 'not found' });
   await AuditLog.create({
     actorEmail: req.admin.email, action: 'entitlement.revoke',
-    targetType: 'DownloadEntitlement', targetId: e._id,
+    targetType: 'DownloadEntitlement', targetId: e._id, ip: req.ip,
   });
   res.json({ ok: true });
+});
+
+// --- delete entitlement (hard) ---
+router.delete('/entitlements/:id', async (req, res) => {
+  const e = await DownloadEntitlement.findByIdAndDelete(req.params.id);
+  if (!e) return res.status(404).json({ error: 'not found' });
+  await AuditLog.create({
+    actorEmail: req.admin.email, action: 'entitlement.delete',
+    targetType: 'DownloadEntitlement', targetId: e._id,
+    metadata: { recipientEmail: e.recipientEmail, status: e.status }, ip: req.ip,
+  });
+  res.json({ ok: true });
+});
+
+// --- events for one entitlement ---
+router.get('/entitlements/:id/events', async (req, res) => {
+  const events = await DownloadEvent.find({ entitlementId: req.params.id })
+    .sort({ timestamp: -1 }).limit(50).lean();
+  res.json(events.map(ev => ({
+    id: ev._id, eventType: ev.eventType, reason: ev.reason || null,
+    ip: ev.ip || null, userAgent: ev.userAgent || null,
+    bytesSent: ev.bytesSent || 0,
+    timestamp: ev.timestamp,
+  })));
 });
 
 // --- recent audit log ---
