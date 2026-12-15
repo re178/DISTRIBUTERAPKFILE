@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>APK Distribution — JOOUST CfEL</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { --blue:#1a3a6c; --bg:#f4f6fa; --card:#fff; --border:#dde3ee; --red:#b00020; --green:#1f7a1f; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background: var(--bg); color: #111; }
+  header { background: var(--blue); color: #fff; padding: 16px 24px; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+  h2 { margin: 0 0 12px; font-size: 16px; color: var(--blue); }
+  label { display: block; font-size: 13px; color: #333; margin: 8px 0 4px; }
+  input, select, button { font-size: 14px; padding: 8px; border-radius: 5px; border: 1px solid var(--border); }
+  input[type=text], input[type=email], select { width: 100%; }
+  button { background: var(--blue); color: #fff; border: none; cursor: pointer; padding: 10px 16px; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+  th { background: #eef2f9; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+  .PENDING { background: #fff4cc; color: #7a5a00; }
+  .USED { background: #d7f2d7; color: var(--green); }
+  .EXPIRED { background: #e0e0e0; color: #444; }
+  .DOWNLOADING { background: #dbe9ff; color: #1a3a6c; }
+  .FAILED { background: #ffe0e0; color: var(--red); }
+  .muted { color: #888; font-size: 12px; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  #msg { padding: 10px; margin-bottom: 12px; border-radius: 5px; display: none; }
+  #msg.ok { background: #e5f5e5; color: var(--green); display: block; }
+  #msg.err { background: #fde5e5; color: var(--red); display: block; }
+</style>
+</head>
+<body>
+<header><h1>JOOUST CfEL — APK Distribution</h1></header>
+<main>
+  <div id="msg"></div>
+
+  <div class="card">
+    <h2>Upload new APK release</h2>
+    <form id="uploadForm">
+      <label>APK file</label>
+      <input type="file" id="apkFile" accept=".apk" required>
+      <label>Version (e.g. 1.0.0)</label>
+      <input type="text" id="version" required>
+      <label>Description (optional)</label>
+      <input type="text" id="description">
+      <button type="submit">Upload &amp; Save</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Releases</h2>
+    <table>
+      <thead><tr><th>Version</th><th>SHA-256</th><th>Size</th><th>Uploaded</th><th>Active</th><th></th></tr></thead>
+      <tbody id="releasesBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Send download to recipient</h2>
+    <form id="sendForm">
+      <div class="row">
+        <div>
+          <label>Release</label>
+          <select id="releaseSelect" required></select>
+        </div>
+        <div>
+          <label>Recipient email</label>
+          <input type="email" id="recipientEmail" required>
+        </div>
+      </div>
+      <button type="submit">Send download email</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Entitlements</h2>
+    <table>
+      <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th></th></tr></thead>
+      <tbody id="entBody"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const msg = (text, ok=true) => {
+  $('msg').textContent = text; $('msg').className = ok ? 'ok' : 'err';
+  setTimeout(() => { $('msg').className = ''; $('msg').textContent = ''; }, 6000);
+};
+
+async function api(path, opts={}) {
+  const res = await fetch(`/api/admin/apk${path}`, {
+    credentials: 'include',
+    ...opts,
+  });
+  if (!res.ok) {
+    const t = await res.text();
+    throw new Error(`${res.status}: ${t}`);
+  }
+  return res.json();
+}
+
+function fmtDate(s) { return s ? new Date(s).toLocaleString() : '—'; }
+function shortHash(s) { return s ? s.slice(0, 12) + '…' : ''; }
+
+async function refreshReleases() {
+  const releases = await api('/releases');
+  $('releasesBody').innerHTML = releases.map(r => `
+    <tr>
+      <td>${r.version}</td>
+      <td title="${r.sha256}"><code>${shortHash(r.sha256)}</code></td>
+      <td>${(r.size/1024).toFixed(1)} KB</td>
+      <td>${fmtDate(r.uploadedAt)}</td>
+      <td>${r.isActive ? '✅' : '—'}</td>
+      <td>${r.isActive ? `<button onclick="disableRelease('${r.id}')">Disable</button>` : ''}</td>
+    </tr>
+  `).join('');
+  $('releaseSelect').innerHTML = releases.filter(r => r.isActive)
+    .map(r => `<option value="${r.id}">${r.version} (${shortHash(r.sha256)})</option>`)
+    .join('');
+}
+
+async function refreshEntitlements() {
+  const list = await api('/entitlements');
+  $('entBody').innerHTML = list.map(e => `
+    <tr>
+      <td>${e.recipientEmail}</td>
+      <td><span class="pill ${e.status}">${e.status}</span></td>
+      <td>${fmtDate(e.createdAt)}</td>
+      <td>${fmtDate(e.expiresAt)}</td>
+      <td>${fmtDate(e.downloadedAt)}</td>
+      <td>${e.status === 'PENDING' ? `<button onclick="revoke('${e.id}')">Revoke</button>` : ''}</td>
+    </tr>
+  `).join('');
+}
+
+window.disableRelease = async (id) => {
+  if (!confirm('Disable this release? No new emails can be sent for it.')) return;
+  await api(`/releases/${id}/disable`, { method: 'PATCH' });
+  msg('Release disabled'); refreshReleases();
+};
+
+window.revoke = async (id) => {
+  if (!confirm('Revoke this entitlement? The link will stop working.')) return;
+  await api(`/entitlements/${id}/revoke`, { method: 'POST' });
+  msg('Entitlement revoked'); refreshEntitlements();
+};
+
+$('uploadForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const file = $('apkFile').files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('apk', file);
+  fd.append('version', $('version').value.trim());
+  fd.append('description', $('description').value.trim());
+  try {
+    const r = await api('/upload', { method: 'POST', body: fd });
+    msg(`Uploaded ${r.version} — SHA-256: ${r.sha256.slice(0,16)}…`);
+    $('uploadForm').reset(); refreshReleases();
+  } catch (err) { msg(err.message, false); }
+};
+
+$('sendForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const body = JSON.stringify({
+    releaseId: $('releaseSelect').value,
+    recipientEmail: $('recipientEmail').value.trim(),
+  });
+  try {
+    await api('/entitlements', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body });
+    msg('Email sent — recipient can download once');
+    $('recipientEmail').value = ''; refreshEntitlements();
+  } catch (err) { msg(err.message, false); }
+};
+
+refreshReleases();
+refreshEntitlements();
+setInterval(refreshEntitlements, 5000);
+</script>
+</body>
+</html>
