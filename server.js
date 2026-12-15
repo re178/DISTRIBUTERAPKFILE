@@ -1,5 +1,3 @@
-
-
 'use strict';
 
 require('dotenv').config();
@@ -13,6 +11,20 @@ const MongoStore = require('connect-mongo');
 const mongoose = require('mongoose');
 
 const { requireAdmin, adminLogin, adminLogout } = require('./middleware/apkAdminAuth');
+
+// ──────────────── Defensive guards ────────────────
+if (typeof adminLogin !== 'function') {
+  console.error('FATAL: adminLogin is not a function — check middleware/apkAdminAuth.js exports');
+  process.exit(1);
+}
+if (typeof adminLogout !== 'function') {
+  console.error('FATAL: adminLogout is not a function — check middleware/apkAdminAuth.js exports');
+  process.exit(1);
+}
+if (typeof requireAdmin !== 'function') {
+  console.error('FATAL: requireAdmin is not a function — check middleware/apkAdminAuth.js exports');
+  process.exit(1);
+}
 
 // ──────────────── Config ────────────────
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -31,18 +43,14 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
 
 // ──────────────── Express app ────────────────
 const app = express();
-
-// Trust proxy — Render runs behind a proxy; this is required for correct IPs + secure cookies
 app.set('trust proxy', 1);
 
 // ──────────────── Security middleware ────────────────
 app.use(helmet({
-  contentSecurityPolicy: false,     // allow inline script in admin page
+  contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS — if admin page is on a different origin. Set ALLOWED_ORIGINS in env (comma-separated),
-// or leave unset to allow same-origin only.
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',').map(s => s.trim()).filter(Boolean);
 app.use(cors({
@@ -50,30 +58,67 @@ app.use(cors({
   credentials: true,
 }));
 
-// Body parsers — JSON and urlencoded
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // ──────────────── Session ────────────────
-// Sessions are persisted in MongoDB so they survive Render restarts.
 app.use(session({
-  name: 'jooust.sid',
+  name: 'dist.sid',
   secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   store: MongoStore.create({
     mongoUrl: MONGO_URI,
     collectionName: 'admin_sessions',
-    ttl: 24 * 60 * 60,           // 24 hours
+    ttl: 24 * 60 * 60,
     autoRemove: 'native',
   }),
   cookie: {
     httpOnly: true,
     sameSite: 'lax',
-    secure: NODE_ENV === 'production',   // HTTPS-only in production
-    maxAge: 24 * 60 * 60 * 1000,          // 24h
+    secure: NODE_ENV === 'production',
+    maxAge: 24 * 60 * 60 * 1000,
   },
 }));
+
+// ──────────────── Root landing page ────────────────
+app.get('/', (req, res) => {
+  res.status(200).type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Distributor Software — Secure APK Distribution</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6fa; color: #111;
+         min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .card { background: #fff; border: 1px solid #dde3ee; border-radius: 10px; padding: 40px 44px;
+          max-width: 560px; box-shadow: 0 6px 24px rgba(26,58,108,.08); }
+  h1 { color: #1a3a6c; margin: 0 0 8px; font-size: 22px; }
+  .sub { color: #5a6a85; font-size: 14px; margin-bottom: 28px; }
+  p { line-height: 1.55; margin: 10px 0; }
+  .btn { display: inline-block; background: #1a3a6c; color: #fff; padding: 12px 22px;
+         border-radius: 6px; text-decoration: none; font-weight: bold; margin-top: 18px; }
+  .btn:hover { background: #14305a; }
+  .note { font-size: 12px; color: #888; margin-top: 22px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Distributor Software</h1>
+    <div class="sub">Secure APK Distribution Portal</div>
+    <p>If you received a download link by email, please use that link.</p>
+    <p>Each download link is <strong>single-use</strong> and tied to your recipient email.</p>
+    <a class="btn" href="/admin/apk">Admin Panel →</a>
+    <div class="note">Authorized administrators only.</div>
+  </div>
+</body>
+</html>`);
+});
+
+// Convenience shortcut: /admin → /admin/apk
+app.get('/admin', (req, res) => res.redirect(302, '/admin/apk'));
 
 // ──────────────── Health check ────────────────
 app.get('/health', (req, res) => {
@@ -97,22 +142,14 @@ app.use('/api/admin/apk', require('./routes/apkAdminRoutes'));
 app.use('/api/apk', require('./routes/apkDownloadRoutes'));
 
 // ──────────────── Admin page ────────────────
-// /admin/apk → serves the admin-apk.html page (client-side auth check via /api/admin/me)
-// The page itself does not enforce auth — every API call is enforced server-side.
 app.get('/admin/apk', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin-apk.html'));
 });
 
 // ──────────────── Static assets ────────────────
-// Only non-sensitive static assets — do NOT put APKs here.
 app.use('/static', express.static(path.join(__dirname, 'public', 'static')));
 
 // ──────────────── YOUR EXISTING ROUTES ────────────────
-// If this server is also serving the RTS web app, mount those routes here,
-// for example:
-//   app.use('/api', require('./routes/existingRoutes'));
-//   app.use('/', require('./routes/webRoutes'));
-// Keep your existing routes ABOVE the 404 handler below.
 
 // ──────────────── 404 handler ────────────────
 app.use((req, res) => {
@@ -120,10 +157,8 @@ app.use((req, res) => {
 });
 
 // ──────────────── Error handler ────────────────
-// Catches unhandled errors thrown inside route handlers.
 app.use((err, req, res, next) => {
   console.error('[ERROR]', new Date().toISOString(), err.stack || err);
-  // Never leak internal details to the client
   if (res.headersSent) return next(err);
   const status = err.status || 500;
   res.status(status).json({
@@ -136,14 +171,12 @@ async function start() {
   try {
     console.log('[boot] connecting to MongoDB…');
     await mongoose.connect(MONGO_URI, {
-      // Reasonable defaults for Render + Atlas
       serverSelectionTimeoutMS: 10000,
       socketTimeoutMS: 45000,
       maxPoolSize: 10,
     });
     console.log('[boot] MongoDB connected');
 
-    // Verify indexes on the APK distribution collections (idempotent)
     const { ApkRelease, DownloadEntitlement, DownloadEvent, AuditLog } =
       require('./models/apkModels');
     await Promise.all([
@@ -160,14 +193,12 @@ async function start() {
       console.log(`[boot] health:     http://localhost:${PORT}/health`);
     });
 
-    // Graceful shutdown — Render sends SIGTERM on deploy
     const shutdown = (signal) => {
       console.log(`[shutdown] ${signal} received, closing…`);
       server.close(async () => {
         try { await mongoose.connection.close(); } catch (_) {}
         process.exit(0);
       });
-      // Force-exit if graceful close hangs
       setTimeout(() => process.exit(1), 10000).unref();
     };
     process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -187,6 +218,5 @@ process.on('unhandledRejection', (reason) => {
 });
 process.on('uncaughtException', (err) => {
   console.error('[uncaughtException]', err);
-  // Let the process crash — Render will restart it
   process.exit(1);
 });
