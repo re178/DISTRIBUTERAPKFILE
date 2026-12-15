@@ -13,7 +13,6 @@ function sha256(buf) {
 }
 
 function generateToken() {
-  // 32 bytes = 256 bits; base64url is URL-safe and short-ish
   return crypto.randomBytes(32).toString('base64url');
 }
 
@@ -22,22 +21,18 @@ function hashToken(token) {
 }
 
 function getGridFsBucket() {
-  // mongoose.connection.db is the native Mongo db
   return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'apk_files' });
 }
 
 // ---------- upload release ----------
 async function uploadApk({ buffer, version, description, uploadedBy, ip }) {
-  // 1. Validate file magic bytes: PK\x03\x04 (ZIP-based, all APKs)
   if (buffer.length < 4 || buffer.readUInt32BE(0) !== 0x504B0304) {
     const err = new Error('File is not a valid APK (missing ZIP magic header)');
     err.code = 'INVALID_APK'; throw err;
   }
-  // 2. Compute checksum BEFORE storing
   const sha = sha256(buffer);
   const size = buffer.length;
 
-  // 3. Store the file in GridFS
   const bucket = getGridFsBucket();
   const gridFsId = await new Promise((resolve, reject) => {
     const uploadStream = bucket.openUploadStream(`release-${version}-${Date.now()}.apk`, {
@@ -48,7 +43,6 @@ async function uploadApk({ buffer, version, description, uploadedBy, ip }) {
       .on('finish', () => resolve(uploadStream.id));
   });
 
-  // 4. Save release record
   const release = await ApkRelease.create({
     version, description, sha256: sha, size, gridFsId,
     uploadedBy, isActive: true,
@@ -80,13 +74,11 @@ async function issueEntitlement({ releaseId, recipientEmail, adminEmail, ip }) {
     expiresAt, issuedBy: adminEmail,
   });
 
-  // Compose link — the token is only ever in the email and URL
   const downloadUrl = `${process.env.BASE_URL}/api/apk/download/${token}`;
 
-  // Email via Brevo (see emailService below)
   await sendBrevoEmail({
     to: recipientEmail,
-    subject: 'Your JOOUST Demonstration Application Is Ready',
+    subject: 'Your Application Download Is Ready',
     htmlContent: buildEmailHtml(downloadUrl, release.version),
   });
 
@@ -110,7 +102,7 @@ async function sendBrevoEmail({ to, subject, htmlContent }) {
     },
     body: JSON.stringify({
       sender: {
-        name: process.env.BREVO_SENDER_NAME || 'JOOUST CfEL',
+        name: process.env.BREVO_SENDER_NAME || 'Distributor Software',
         email: process.env.BREVO_SENDER_EMAIL,
       },
       to: [{ email: to }],
@@ -125,31 +117,30 @@ async function sendBrevoEmail({ to, subject, htmlContent }) {
 }
 
 function buildEmailHtml(downloadUrl, version) {
-  // Keep it plain, one button, no raw URL visible
+  const days = Math.round(TOKEN_TTL_HOURS / 24);
+  const dayLabel = days === 1 ? '1 day' : `${days} days`;
   return `
   <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px">
-    <h2 style="color:#1a3a6c">JOOUST CfEL — Demonstration Application</h2>
-    <p>Your JOOUST Safe Exam demonstration build (version ${version}) is ready for download.</p>
-    <p>This link is valid for <strong>one download</strong> and expires in 7 days.</p>
+    <h2 style="color:#1a3a6c">Distributor Software — Application Download</h2>
+    <p>Your application build (version ${version}) is ready for download.</p>
+    <p>This link is valid for <strong>one download</strong> and expires in ${dayLabel}.</p>
     <p style="margin:28px 0">
       <a href="${downloadUrl}"
          style="background:#1a3a6c;color:#fff;padding:14px 24px;text-decoration:none;border-radius:6px;font-weight:bold">
-         DOWNLOAD JOOUST DEMO APK
+         DOWNLOAD APK
       </a>
     </p>
     <p style="font-size:12px;color:#666">
-      If the button does not work, contact CfEL — do not forward this email.
+      If the button does not work, contact the distributor — do not forward this email.
     </p>
   </div>`;
 }
 
 // ---------- ATOMIC: claim entitlement for download ----------
-// Returns { ok, entitlement, reason }
 async function claimForDownload(token) {
   const tokenHash = hashToken(token);
   const now = new Date();
 
-  // First: check exists (for better error messages)
   const found = await DownloadEntitlement.findOne({ tokenHash });
   if (!found) return { ok: false, reason: 'not_found' };
   if (found.status === 'USED') return { ok: false, reason: 'already_used', entitlement: found };
@@ -159,24 +150,20 @@ async function claimForDownload(token) {
     return { ok: false, reason: 'expired', entitlement: found };
   }
   if (found.status === 'DOWNLOADING') {
-    // Check stale (crashed server / abandoned download)
     const staleCutoff = new Date(Date.now() - DOWNLOADING_STALE_MINUTES * 60000);
     if (found.startedAt && found.startedAt < staleCutoff) {
-      // Allow re-claim — previous attempt died
-      // fall through to atomic update
+      // Previous attempt died — allow re-claim
     } else {
       return { ok: false, reason: 'in_progress', entitlement: found };
     }
   }
 
-  // ATOMIC: only one request can flip PENDING→DOWNLOADING
   const claimed = await DownloadEntitlement.findOneAndUpdate(
     { tokenHash, status: { $in: ['PENDING'] }, expiresAt: { $gt: now } },
     { $set: { status: 'DOWNLOADING', startedAt: now, downloadCount: found.downloadCount + 1 } },
     { new: true }
   );
   if (!claimed) {
-    // Lost the race
     return { ok: false, reason: 'already_used' };
   }
   return { ok: true, entitlement: claimed };
@@ -190,9 +177,8 @@ async function streamApkToResponse(entitlement, res, req) {
   const bucket = getGridFsBucket();
   const downloadStream = bucket.openDownloadStream(release.gridFsId);
 
-  // Headers — direct download, no browser preview
   res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-  res.setHeader('Content-Disposition', `attachment; filename="JOOUST-Demo-${release.version}.apk"`);
+  res.setHeader('Content-Disposition', `attachment; filename="application-${release.version}.apk"`);
   res.setHeader('Content-Length', String(release.size));
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
