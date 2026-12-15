@@ -7,7 +7,7 @@ const ApkReleaseSchema = new Schema({
   description: { type: String, default: '' },
   sha256:      { type: String, required: true, index: true },
   size:        { type: Number, required: true },
-  gridFsId:    { type: Schema.Types.ObjectId, required: true },   // the APK file in GridFS
+  gridFsId:    { type: Schema.Types.ObjectId, required: true },
   uploadedBy:  { type: String, required: true },
   uploadedAt:  { type: Date, default: Date.now },
   isActive:    { type: Boolean, default: true },
@@ -17,7 +17,8 @@ const ApkReleaseSchema = new Schema({
 const EntitlementSchema = new Schema({
   recipientEmail: { type: String, required: true, lowercase: true, index: true },
   releaseId:      { type: Schema.Types.ObjectId, ref: 'ApkRelease', required: true },
-  tokenHash:      { type: String, required: true, unique: true, index: true },  // SHA-256(token)
+  tokenHash:      { type: String, required: true, unique: true, index: true },
+  activationCodeHash: { type: String, unique: true, sparse: true, index: true },
   status: {
     type: String,
     enum: ['PENDING','DOWNLOADING','USED','EXPIRED','FAILED'],
@@ -28,13 +29,15 @@ const EntitlementSchema = new Schema({
   maxDownloads:   { type: Number, default: 1 },
   createdAt:      { type: Date, default: Date.now },
   expiresAt:      { type: Date, required: true },
-  startedAt:      { type: Date, default: null },   // when DOWNLOADING started
-  downloadedAt:   { type: Date, default: null },   // when USED
+  startedAt:      { type: Date, default: null },
+  downloadedAt:   { type: Date, default: null },
   bytesSent:      { type: Number, default: 0 },
-  issuedBy:       { type: String, required: true },  // admin email
+  issuedBy:       { type: String, required: true },
+  deviceFingerprint: { type: String, default: null, index: true },
+  deviceClaimedAt:   { type: Date, default: null },
+  activatedAt:       { type: Date, default: null },
 }, { collection: 'download_entitlements' });
 
-// Prevent duplicate active entitlement for same (email, release)
 EntitlementSchema.index(
   { recipientEmail: 1, releaseId: 1, status: 1 },
   { partialFilterExpression: { status: { $in: ['PENDING','DOWNLOADING','USED'] } } }
@@ -44,10 +47,10 @@ EntitlementSchema.index(
 const DownloadEventSchema = new Schema({
   entitlementId: { type: Schema.Types.ObjectId, ref: 'DownloadEntitlement', index: true },
   releaseId:     { type: Schema.Types.ObjectId, ref: 'ApkRelease', index: true },
-  eventType:     { type: String, enum: ['REQUEST','STARTED','COMPLETED','FAILED','REJECTED'], required: true },
+  eventType:     { type: String, enum: ['REQUEST','STARTED','COMPLETED','FAILED','REJECTED','ACTIVATED'], required: true },
   ip:            { type: String },
   userAgent:     { type: String },
-  reason:        { type: String },     // for REJECTED: 'already_used', 'expired', 'not_found'
+  reason:        { type: String },
   bytesSent:     { type: Number, default: 0 },
   timestamp:     { type: Date, default: Date.now, index: true },
 }, { collection: 'download_events' });
@@ -55,8 +58,8 @@ const DownloadEventSchema = new Schema({
 // ---------- distribution_audit_logs ----------
 const AuditLogSchema = new Schema({
   actorEmail:   { type: String, required: true },
-  action:       { type: String, required: true },   // 'apk.upload', 'entitlement.issue', 'release.disable', …
-  targetType:   { type: String, required: true },   // 'ApkRelease', 'DownloadEntitlement'
+  action:       { type: String, required: true },
+  targetType:   { type: String, required: true },
   targetId:     { type: Schema.Types.ObjectId },
   metadata:     { type: Schema.Types.Mixed, default: {} },
   ip:           { type: String },
