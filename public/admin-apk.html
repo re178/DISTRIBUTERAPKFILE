@@ -2,14 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>APK Distribution — JOOUST CfEL</title>
+<title>APK Distribution — Distributor Software</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   :root { --blue:#1a3a6c; --bg:#f4f6fa; --card:#fff; --border:#dde3ee; --red:#b00020; --green:#1f7a1f; }
   * { box-sizing: border-box; }
   body { font-family: system-ui, Arial, sans-serif; margin: 0; background: var(--bg); color: #111; }
-  header { background: var(--blue); color: #fff; padding: 16px 24px; }
+  header { background: var(--blue); color: #fff; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; }
   header h1 { margin: 0; font-size: 18px; }
+  header .who { font-size: 13px; opacity: 0.9; }
+  header button { background: transparent; border: 1px solid rgba(255,255,255,.5); color: #fff; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+  header button:hover { background: rgba(255,255,255,.15); }
   main { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
   h2 { margin: 0 0 12px; font-size: 16px; color: var(--blue); }
@@ -33,65 +36,116 @@
   #msg { padding: 10px; margin-bottom: 12px; border-radius: 5px; display: none; }
   #msg.ok { background: #e5f5e5; color: var(--green); display: block; }
   #msg.err { background: #fde5e5; color: var(--red); display: block; }
+
+  /* Login gate */
+  #loginGate { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  #loginGate .card { max-width: 380px; width: 100%; }
+  #loginGate h2 { text-align: center; margin-bottom: 18px; }
+  #loginGate button { width: 100%; margin-top: 12px; }
+
+  #appArea { display: none; }
 </style>
 </head>
 <body>
-<header><h1>JOOUST CfEL — APK Distribution</h1></header>
-<main>
-  <div id="msg"></div>
 
+<!-- ─── Login gate (shown if not authenticated) ─── -->
+<div id="loginGate">
   <div class="card">
-    <h2>Upload new APK release</h2>
-    <form id="uploadForm">
-      <label>APK file</label>
-      <input type="file" id="apkFile" accept=".apk" required>
-      <label>Version (e.g. 1.0.0)</label>
-      <input type="text" id="version" required>
-      <label>Description (optional)</label>
-      <input type="text" id="description">
-      <button type="submit">Upload &amp; Save</button>
+    <h2>Distributor Software — Admin Login</h2>
+    <form id="loginForm">
+      <label>Email</label>
+      <input type="email" id="loginEmail" required autocomplete="username">
+      <label>Password</label>
+      <input type="password" id="loginPassword" required autocomplete="current-password">
+      <button type="submit">Sign in</button>
     </form>
+    <div id="loginMsg" class="muted" style="margin-top:12px; text-align:center;"></div>
   </div>
+</div>
 
-  <div class="card">
-    <h2>Releases</h2>
-    <table>
-      <thead><tr><th>Version</th><th>SHA-256</th><th>Size</th><th>Uploaded</th><th>Active</th><th></th></tr></thead>
-      <tbody id="releasesBody"></tbody>
-    </table>
-  </div>
+<!-- ─── Main admin panel (shown if authenticated) ─── -->
+<div id="appArea">
+  <header>
+    <h1>Distributor Software — APK Distribution</h1>
+    <div>
+      <span class="who" id="who"></span>
+      <button id="logoutBtn" type="button">Sign out</button>
+    </div>
+  </header>
 
-  <div class="card">
-    <h2>Send download to recipient</h2>
-    <form id="sendForm">
-      <div class="row">
-        <div>
-          <label>Release</label>
-          <select id="releaseSelect" required></select>
+  <main>
+    <div id="msg"></div>
+
+    <div class="card">
+      <h2>Upload new APK release</h2>
+      <form id="uploadForm">
+        <label>APK file</label>
+        <input type="file" id="apkFile" accept=".apk" required>
+        <label>Version (e.g. 1.0.0)</label>
+        <input type="text" id="version" required>
+        <label>Description (optional)</label>
+        <input type="text" id="description">
+        <button type="submit">Upload &amp; Save</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Releases</h2>
+      <table>
+        <thead><tr><th>Version</th><th>SHA-256</th><th>Size</th><th>Uploaded</th><th>Active</th><th></th></tr></thead>
+        <tbody id="releasesBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Send download to recipient</h2>
+      <form id="sendForm">
+        <div class="row">
+          <div>
+            <label>Release</label>
+            <select id="releaseSelect" required></select>
+          </div>
+          <div>
+            <label>Recipient email</label>
+            <input type="email" id="recipientEmail" required>
+          </div>
         </div>
-        <div>
-          <label>Recipient email</label>
-          <input type="email" id="recipientEmail" required>
-        </div>
-      </div>
-      <button type="submit">Send download email</button>
-    </form>
-  </div>
+        <button type="submit">Send download email</button>
+      </form>
+    </div>
 
-  <div class="card">
-    <h2>Entitlements</h2>
-    <table>
-      <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th></th></tr></thead>
-      <tbody id="entBody"></tbody>
-    </table>
-  </div>
-</main>
+    <div class="card">
+      <h2>Entitlements</h2>
+      <table>
+        <thead><tr><th>Email</th><th>Status</th><th>Issued</th><th>Expires</th><th>Downloaded</th><th></th></tr></thead>
+        <tbody id="entBody"></tbody>
+      </table>
+    </div>
+  </main>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+function showLogin() {
+  $('loginGate').style.display = 'flex';
+  $('appArea').style.display = 'none';
+}
+function showApp(email) {
+  $('loginGate').style.display = 'none';
+  $('appArea').style.display = 'block';
+  $('who').textContent = email ? `${email} · ` : '';
+  refreshReleases();
+  refreshEntitlements();
+  if (window._entTimer) clearInterval(window._entTimer);
+  window._entTimer = setInterval(refreshEntitlements, 5000);
+}
+
 const msg = (text, ok=true) => {
-  $('msg').textContent = text; $('msg').className = ok ? 'ok' : 'err';
-  setTimeout(() => { $('msg').className = ''; $('msg').textContent = ''; }, 6000);
+  const el = $('msg');
+  el.textContent = text;
+  el.className = ok ? 'ok' : 'err';
+  setTimeout(() => { el.className = ''; el.textContent = ''; }, 6000);
 };
 
 async function api(path, opts={}) {
@@ -99,6 +153,10 @@ async function api(path, opts={}) {
     credentials: 'include',
     ...opts,
   });
+  if (res.status === 401) {
+    showLogin();
+    throw new Error('Please sign in again');
+  }
   if (!res.ok) {
     const t = await res.text();
     throw new Error(`${res.status}: ${t}`);
@@ -110,48 +168,97 @@ function fmtDate(s) { return s ? new Date(s).toLocaleString() : '—'; }
 function shortHash(s) { return s ? s.slice(0, 12) + '…' : ''; }
 
 async function refreshReleases() {
-  const releases = await api('/releases');
-  $('releasesBody').innerHTML = releases.map(r => `
-    <tr>
-      <td>${r.version}</td>
-      <td title="${r.sha256}"><code>${shortHash(r.sha256)}</code></td>
-      <td>${(r.size/1024).toFixed(1)} KB</td>
-      <td>${fmtDate(r.uploadedAt)}</td>
-      <td>${r.isActive ? '✅' : '—'}</td>
-      <td>${r.isActive ? `<button onclick="disableRelease('${r.id}')">Disable</button>` : ''}</td>
-    </tr>
-  `).join('');
-  $('releaseSelect').innerHTML = releases.filter(r => r.isActive)
-    .map(r => `<option value="${r.id}">${r.version} (${shortHash(r.sha256)})</option>`)
-    .join('');
+  try {
+    const releases = await api('/releases');
+    $('releasesBody').innerHTML = releases.map(r => `
+      <tr>
+        <td>${r.version}</td>
+        <td title="${r.sha256}"><code>${shortHash(r.sha256)}</code></td>
+        <td>${(r.size/1024).toFixed(1)} KB</td>
+        <td>${fmtDate(r.uploadedAt)}</td>
+        <td>${r.isActive ? '✅' : '—'}</td>
+        <td>${r.isActive ? `<button onclick="disableRelease('${r.id}')">Disable</button>` : ''}</td>
+      </tr>
+    `).join('');
+    $('releaseSelect').innerHTML = releases.filter(r => r.isActive)
+      .map(r => `<option value="${r.id}">${r.version} (${shortHash(r.sha256)})</option>`)
+      .join('');
+  } catch (err) {
+    console.error('refreshReleases:', err);
+  }
 }
 
 async function refreshEntitlements() {
-  const list = await api('/entitlements');
-  $('entBody').innerHTML = list.map(e => `
-    <tr>
-      <td>${e.recipientEmail}</td>
-      <td><span class="pill ${e.status}">${e.status}</span></td>
-      <td>${fmtDate(e.createdAt)}</td>
-      <td>${fmtDate(e.expiresAt)}</td>
-      <td>${fmtDate(e.downloadedAt)}</td>
-      <td>${e.status === 'PENDING' ? `<button onclick="revoke('${e.id}')">Revoke</button>` : ''}</td>
-    </tr>
-  `).join('');
+  try {
+    const list = await api('/entitlements');
+    $('entBody').innerHTML = list.map(e => `
+      <tr>
+        <td>${e.recipientEmail}</td>
+        <td><span class="pill ${e.status}">${e.status}</span></td>
+        <td>${fmtDate(e.createdAt)}</td>
+        <td>${fmtDate(e.expiresAt)}</td>
+        <td>${fmtDate(e.downloadedAt)}</td>
+        <td>${e.status === 'PENDING' ? `<button onclick="revoke('${e.id}')">Revoke</button>` : ''}</td>
+      </tr>
+    `).join('');
+  } catch (err) {
+    console.error('refreshEntitlements:', err);
+  }
 }
 
 window.disableRelease = async (id) => {
   if (!confirm('Disable this release? No new emails can be sent for it.')) return;
-  await api(`/releases/${id}/disable`, { method: 'PATCH' });
-  msg('Release disabled'); refreshReleases();
+  try {
+    await api(`/releases/${id}/disable`, { method: 'PATCH' });
+    msg('Release disabled');
+    refreshReleases();
+  } catch (err) { msg(err.message, false); }
 };
 
 window.revoke = async (id) => {
   if (!confirm('Revoke this entitlement? The link will stop working.')) return;
-  await api(`/entitlements/${id}/revoke`, { method: 'POST' });
-  msg('Entitlement revoked'); refreshEntitlements();
+  try {
+    await api(`/entitlements/${id}/revoke`, { method: 'POST' });
+    msg('Entitlement revoked');
+    refreshEntitlements();
+  } catch (err) { msg(err.message, false); }
 };
 
+// ─── Login form ───
+$('loginForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('loginMsg').textContent = 'Signing in…';
+  try {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: $('loginEmail').value.trim(),
+        password: $('loginPassword').value,
+      }),
+    });
+    if (!res.ok) {
+      const t = await res.text();
+      $('loginMsg').textContent = t || 'Login failed';
+      return;
+    }
+    const data = await res.json();
+    $('loginMsg').textContent = '';
+    showApp(data.email || $('loginEmail').value.trim());
+  } catch (err) {
+    $('loginMsg').textContent = 'Login failed: ' + err.message;
+  }
+};
+
+// ─── Logout ───
+$('logoutBtn').onclick = async () => {
+  await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' });
+  if (window._entTimer) clearInterval(window._entTimer);
+  showLogin();
+};
+
+// ─── Upload form ───
 $('uploadForm').onsubmit = async (e) => {
   e.preventDefault();
   const file = $('apkFile').files[0];
@@ -163,10 +270,12 @@ $('uploadForm').onsubmit = async (e) => {
   try {
     const r = await api('/upload', { method: 'POST', body: fd });
     msg(`Uploaded ${r.version} — SHA-256: ${r.sha256.slice(0,16)}…`);
-    $('uploadForm').reset(); refreshReleases();
+    $('uploadForm').reset();
+    refreshReleases();
   } catch (err) { msg(err.message, false); }
 };
 
+// ─── Send form ───
 $('sendForm').onsubmit = async (e) => {
   e.preventDefault();
   const body = JSON.stringify({
@@ -174,16 +283,31 @@ $('sendForm').onsubmit = async (e) => {
     recipientEmail: $('recipientEmail').value.trim(),
   });
   try {
-    await api('/entitlements', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, body });
+    await api('/entitlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
     msg('Email sent — recipient can download once');
-    $('recipientEmail').value = ''; refreshEntitlements();
+    $('recipientEmail').value = '';
+    refreshEntitlements();
   } catch (err) { msg(err.message, false); }
 };
 
-refreshReleases();
-refreshEntitlements();
-setInterval(refreshEntitlements, 5000);
+// ─── Boot: check if already logged in ───
+(async () => {
+  try {
+    const res = await fetch('/api/admin/me', { credentials: 'include' });
+    if (res.ok) {
+      const data = await res.json();
+      showApp(data.email);
+    } else {
+      showLogin();
+    }
+  } catch (_) {
+    showLogin();
+  }
+})();
 </script>
 </body>
 </html>
