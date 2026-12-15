@@ -7,6 +7,9 @@ const { ApkRelease, DownloadEntitlement, DownloadEvent, AuditLog } = require('..
 const TOKEN_TTL_HOURS = parseInt(process.env.DOWNLOAD_TOKEN_TTL_HOURS || '168', 10);
 const DOWNLOADING_STALE_MINUTES = 10;
 
+// Alphabet: no I, O, 0, 1 (unambiguous for typing from email)
+const ACTIVATION_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 // ---------- helpers ----------
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -18,6 +21,23 @@ function generateToken() {
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function generateActivationCode() {
+  const bytes = crypto.randomBytes(12);
+  let code = '';
+  for (let i = 0; i < 12; i++) {
+    code += ACTIVATION_ALPHABET[bytes[i] % ACTIVATION_ALPHABET.length];
+  }
+  return `${code.slice(0,4)}-${code.slice(4,8)}-${code.slice(8,12)}`;
+}
+
+function normalizeActivationCode(code) {
+  return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function hashActivationCode(code) {
+  return crypto.createHash('sha256').update(normalizeActivationCode(code)).digest('hex');
 }
 
 function getGridFsBucket() {
@@ -66,12 +86,15 @@ async function issueEntitlement({ releaseId, recipientEmail, adminEmail, ip }) {
 
   const token = generateToken();
   const tokenHash = hashToken(token);
+  const activationCode = generateActivationCode();
+  const activationCodeHash = hashActivationCode(activationCode);
   const expiresAt = new Date(Date.now() + TOKEN_TTL_HOURS * 3600 * 1000);
 
   const entitlement = await DownloadEntitlement.create({
     recipientEmail: recipientEmail.toLowerCase(),
     releaseId, tokenHash, status: 'PENDING',
     expiresAt, issuedBy: adminEmail,
+    activationCodeHash,
   });
 
   const downloadUrl = `${process.env.BASE_URL}/api/apk/download/${token}`;
@@ -79,7 +102,7 @@ async function issueEntitlement({ releaseId, recipientEmail, adminEmail, ip }) {
   await sendBrevoEmail({
     to: recipientEmail,
     subject: 'Your Application Download Is Ready',
-    htmlContent: buildEmailHtml(downloadUrl, release.version),
+    htmlContent: buildEmailHtml(downloadUrl, release.version, activationCode),
   });
 
   await AuditLog.create({
@@ -116,7 +139,7 @@ async function sendBrevoEmail({ to, subject, htmlContent }) {
   }
 }
 
-function buildEmailHtml(downloadUrl, version) {
+function buildEmailHtml(downloadUrl, version, activationCode) {
   const days = Math.round(TOKEN_TTL_HOURS / 24);
   const dayLabel = days === 1 ? '1 day' : `${days} days`;
   return `
@@ -129,6 +152,15 @@ function buildEmailHtml(downloadUrl, version) {
          style="background:#1a3a6c;color:#fff;padding:14px 24px;text-decoration:none;border-radius:6px;font-weight:bold">
          DOWNLOAD APK
       </a>
+    </p>
+    <hr style="border:none;border-top:1px solid #ddd;margin:28px 0">
+    <p style="font-size:14px;color:#333;margin-bottom:6px"><strong>Activation Code</strong></p>
+    <p style="font-size:20px;font-family:monospace;letter-spacing:2px;background:#f4f6fa;padding:14px;border-radius:6px;text-align:center;color:#1a3a6c">
+      ${activationCode}
+    </p>
+    <p style="font-size:12px;color:#666">
+      After installing the application, enter this activation code on first launch.
+      The code can only be used once — do not share it.
     </p>
     <p style="font-size:12px;color:#666">
       If the button does not work, contact the distributor — do not forward this email.
@@ -152,7 +184,7 @@ async function claimForDownload(token) {
   if (found.status === 'DOWNLOADING') {
     const staleCutoff = new Date(Date.now() - DOWNLOADING_STALE_MINUTES * 60000);
     if (found.startedAt && found.startedAt < staleCutoff) {
-      // Previous attempt died — allow re-claim
+      // stale, allow re-claim
     } else {
       return { ok: false, reason: 'in_progress', entitlement: found };
     }
@@ -166,6 +198,47 @@ async function claimForDownload(token) {
   if (!claimed) {
     return { ok: false, reason: 'already_used' };
   }
+  return { ok: true, entitlement: claimed };
+}
+
+// ---------- ATOMIC: claim activation code for a device ----------
+async function claimActivation(code, deviceFingerprint) {
+  const codeHash = hashActivationCode(code);
+  const now = new Date();
+
+  const found = await DownloadEntitlement.findOne({ activationCodeHash: codeHash });
+  if (!found) return { ok: false, reason: 'not_found' };
+
+  // Idempotent: same device re-claiming
+  if (found.deviceFingerprint && found.deviceFingerprint === deviceFingerprint) {
+    return { ok: true, entitlement: found, alreadyBound: true };
+  }
+
+  // Already bound to a different device
+  if (found.deviceFingerprint && found.deviceFingerprint !== deviceFingerprint) {
+    return { ok: false, reason: 'already_bound', entitlement: found };
+  }
+
+  // Atomic claim — only if deviceFingerprint is null
+  const claimed = await DownloadEntitlement.findOneAndUpdate(
+    { activationCodeHash: codeHash, deviceFingerprint: null },
+    { $set: { deviceFingerprint, deviceClaimedAt: now, activatedAt: now } },
+    { new: true }
+  );
+  if (!claimed) return { ok: false, reason: 'already_bound' };
+
+  await DownloadEvent.create({
+    entitlementId: claimed._id, releaseId: claimed.releaseId,
+    eventType: 'ACTIVATED',
+  });
+
+  await AuditLog.create({
+    actorEmail: 'system:activation',
+    action: 'entitlement.activated',
+    targetType: 'DownloadEntitlement', targetId: claimed._id,
+    metadata: { recipientEmail: claimed.recipientEmail, deviceFingerprint },
+  });
+
   return { ok: true, entitlement: claimed };
 }
 
@@ -224,6 +297,6 @@ async function markFailed(entitlement, reason) {
 
 module.exports = {
   uploadApk, issueEntitlement, claimForDownload,
-  streamApkToResponse, markUsed, markFailed,
+  streamApkToResponse, markUsed, markFailed, claimActivation,
   hashToken,
 };
